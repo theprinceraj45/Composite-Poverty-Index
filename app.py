@@ -13,6 +13,7 @@ from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.model_selection import train_test_split
 
 # The model was saved with an older scikit-learn; predictions are unaffected,
 # so keep the version warning out of the logs.
@@ -36,8 +37,9 @@ HIGH_RISK_CUTOFF = 60   # score < 60  -> High Risk
 MEDIUM_RISK_CUTOFF = 72  # score < 72  -> Medium Risk
 RED_FLAG_THRESHOLD = 5   # |actual - predicted| > 5 -> red flag
 
-# Metrics reported in the project notebook / report (80:20 train-test split)
-TEST_SPLIT_METRICS = {"R²": 0.9042, "MAE": 1.14, "RMSE": 1.45}
+# Comparison run from the project notebook: AdaBoost with DEFAULT settings,
+# 80:20 split (6 held-out states). Reported values, not recomputed here.
+COMPARISON_RUN_METRICS = {"R²": 0.9042, "MAE": 1.14, "RMSE": 1.45}
 
 FRIENDLY = {
     "Literacy_Rate": "Literacy Rate (%)",
@@ -302,6 +304,14 @@ mae = mean_absolute_error(df_plot[target_col], df_plot["Predicted_Score"])
 rmse = np.sqrt(mean_squared_error(df_plot[target_col], df_plot["Predicted_Score"]))
 national_avg = df[FEATURES].mean()
 
+# Deployed (saved) model on the same 80:20 split used in the notebook (random_state=42 -> 6 test states)
+_, X_test, _, y_test = train_test_split(df[FEATURES], df[target_col], test_size=0.2, random_state=42)
+_pred_test = model.predict(X_test)
+test_r2 = r2_score(y_test, _pred_test)
+test_mae = mean_absolute_error(y_test, _pred_test)
+test_rmse = np.sqrt(mean_squared_error(y_test, _pred_test))
+test_states = ", ".join(sorted(df.loc[X_test.index, "State"]))
+
 # =====================================================
 # Sidebar
 # =====================================================
@@ -354,7 +364,7 @@ st.markdown(
 <div class="hero">
   <div class="tagline">PREDICT • ANALYZE • SIMULATE • VISUALIZE</div>
   <h1>Multidimensional Poverty Prediction &amp; Audit System</h1>
-  <p>Machine-learning (AdaBoost) prediction of SDG poverty scores for 30 Indian states from 8 socio-economic
+  <p>Machine-learning (AdaBoost) prediction of SDG poverty scores for 30 selected Indian States and UTs from 8 socio-economic
   indicators, with risk classification, anomaly audit and what-if policy simulation.</p>
 </div>
 """,
@@ -365,7 +375,7 @@ k1, k2, k3, k4 = st.columns(4)
 k1.metric("States analysed", total_states)
 k2.metric("High-risk states", int((df_plot["Risk_Level"] == "High Risk").sum()))
 k3.metric("Red-flagged states", int((df_plot["Red_Flag"] == "Yes").sum()))
-k4.metric("Model R² (test split)", f"{TEST_SPLIT_METRICS['R²']:.4f}")
+k4.metric("Deployed model R² (all 30 states)", f"{r2:.3f}")
 
 tab_overview, tab_state, tab_sim, tab_model = st.tabs(
     ["🗺️ National Overview", "📍 State Analysis", "🧪 Policy Simulator", "🤖 Model Insights"]
@@ -755,22 +765,52 @@ with tab_sim:
 # =====================================================
 with tab_model:
     st.subheader("Model Performance (AdaBoost Regressor)")
-    st.markdown("**Reported evaluation: 80:20 train-test split** (held-out test data, as in the report)")
-    t1, t2, t3 = st.columns(3)
-    t1.metric("R² (test)", f"{TEST_SPLIT_METRICS['R²']:.4f}")
-    t2.metric("MAE (test)", f"{TEST_SPLIT_METRICS['MAE']:.2f}")
-    t3.metric("RMSE (test)", f"{TEST_SPLIT_METRICS['RMSE']:.2f}")
-    st.markdown("**Live fit on all 30 states** (computed by this dashboard from the saved model)")
-    f1, f2, f3 = st.columns(3)
-    f1.metric("R² (full dataset)", f"{r2:.3f}")
-    f2.metric("MAE (full dataset)", f"{mae:.2f}")
-    f3.metric("RMSE (full dataset)", f"{rmse:.2f}")
-    st.caption(
-        "The two rows measure different things. The test-split figures come from the training notebook and "
-        "measure accuracy on unseen states. The full-dataset figures are recomputed live on all 30 states; "
-        "they include the red-flagged states (e.g. Uttar Pradesh, gap 11), which the audit deliberately "
-        "surfaces, so they are lower. R² = variance explained, MAE = average error, RMSE penalises large errors."
+    st.markdown(
+        "<div class='note'>Three evaluations are shown separately because they use <b>different model "
+        "configurations or data</b> and should not be read interchangeably. The deployed model is "
+        f"AdaBoost (n_estimators = {model.get_params().get('n_estimators')}, learning rate = "
+        f"{model.get_params().get('learning_rate')}, random_state = 42) trained on the raw 8 indicators.</div>",
+        unsafe_allow_html=True,
     )
+    st.write("")
+
+    st.markdown("**① Comparison run: default AdaBoost settings, 6 held-out test states** "
+                "(80:20 split, from the model-comparison notebook)")
+    t1, t2, t3 = st.columns(3)
+    t1.metric("R² (comparison run)", f"{COMPARISON_RUN_METRICS['R²']:.4f}")
+    t2.metric("MAE (comparison run)", f"{COMPARISON_RUN_METRICS['MAE']:.2f}")
+    t3.metric("RMSE (comparison run)", f"{COMPARISON_RUN_METRICS['RMSE']:.2f}")
+
+    st.markdown("**② Deployed model (learning rate 0.05), same 6 held-out test states** "
+                "(computed live from adaboost_model.pkl)")
+    d1, d2, d3 = st.columns(3)
+    d1.metric("R² (deployed, test)", f"{test_r2:.2f}")
+    d2.metric("MAE (deployed, test)", f"{test_mae:.2f}")
+    d3.metric("RMSE (deployed, test)", f"{test_rmse:.2f}")
+    st.caption(f"Test states: {test_states}. Uttar Pradesh (the audit red flag, gap 11) is one of only six "
+               "test states, so it weighs heavily on these figures.")
+
+    st.markdown("**③ Deployed model (learning rate 0.05), all 30 states** (computed live from adaboost_model.pkl)")
+    f1, f2, f3 = st.columns(3)
+    f1.metric("R² (deployed, all 30)", f"{r2:.3f}")
+    f2.metric("MAE (deployed, all 30)", f"{mae:.2f}")
+    f3.metric("RMSE (deployed, all 30)", f"{rmse:.2f}")
+
+    st.dataframe(
+        pd.DataFrame({
+            "Evaluation": ["① Comparison run (default AdaBoost)", "② Deployed model", "③ Deployed model"],
+            "Configuration": ["Default settings", "learning rate 0.05", "learning rate 0.05"],
+            "Data": ["6 held-out test states", "Same 6 held-out test states", "All 30 states"],
+            "R²": [COMPARISON_RUN_METRICS["R²"], test_r2, r2],
+            "MAE": [COMPARISON_RUN_METRICS["MAE"], test_mae, mae],
+            "RMSE": [COMPARISON_RUN_METRICS["RMSE"], test_rmse, rmse],
+        }),
+        width="stretch", hide_index=True,
+        column_config={c: st.column_config.NumberColumn(format="%.4f" if c == "R²" else "%.2f")
+                       for c in ["R²", "MAE", "RMSE"]},
+    )
+    st.caption("R² = share of variance explained, MAE = average absolute error, RMSE = error that penalises "
+               "large misses. ③ includes the training states, so it is not a measure of accuracy on unseen data.")
 
     st.markdown("---")
     st.subheader("Feature Importance Analysis")
